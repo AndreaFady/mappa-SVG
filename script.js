@@ -1,31 +1,6 @@
-// Funzione invocata al cambio del menu a tendina
-function evidenziaEdificioDaMenu() {
-    rimuoviSelezione=Precedente();
-    const selectMenu = document.getElementById("select-edificio");
-    const idSelezionato = selectMenu.value;
-    if (idSelezionato) {
-        // sfruttiamo getElementById per trovare l'elemento SVG nel DOM
-        const elementoEdificio = document.getElementById(idSelezionato);
-        if (elementoEdificio) {
-            elementoEdificio.classList.add("attivo");
-        }
-    }
-}
-
-// Funzione invocata cliccando direttamente un edificio sulla mappa SVG
-function selezionaDaMappa (idEdificio) {
-    const selectMenu = document.getElementById("select-edificio");
-    selectMenu.value = idEdificio;
-    evidenziaEdificioDaMenu();
-}
-
-// Funzione di servizio per pulire la selezione precedente
-function rimuoviSelezionePrecedente() {
-    const edificioAttivo = document.querySelector(".attivo");
-    if (edificioAttivo) {
-        edificioAttivo.classList.remove("attivo");
-    }
-}
+// ==========================================
+// 1. INIZIALIZZAZIONE E CARICAMENTO DATI
+// ==========================================
 document.addEventListener("DOMContentLoaded", () => {
   caricaMappaSVG();
   caricaLocaliJSON();
@@ -49,24 +24,9 @@ async function caricaLocaliJSON() {
   });
 }
 
-function aggiornaEvidenziazione() {
-  const idDa = document.getElementById("select-da").value;
-  const idA = document.getElementById("select-a").value;
-
-  // Rimuove eventuali evidenziazioni precedenti
-  document.querySelectorAll("#layer-edifici g").forEach(edificio => {
-    edificio.classList.remove("selezionato-da", "selezionato-a");
-  });
-
-  // Applica le nuove classi simmetriche
-  if (idDa) {
-    document.getElementById(idDa)?.classList.add("selezionato-da");
-  }
-  if (idA) {
-    document.getElementById(idA)?.classList.add("selezionato-a");
-  }
-}
-
+// ==========================================
+// 2. GESTIONE INTERAZIONE UTENTE
+// ==========================================
 function selezionaDaMappa(idEdificio) {
   const selectDa = document.getElementById("select-da");
   const selectA = document.getElementById("select-a");
@@ -81,4 +41,130 @@ function selezionaDaMappa(idEdificio) {
   }
 
   aggiornaEvidenziazione();
+}
+
+// ==========================================
+// 3. LOGICA PRINCIPALE E CALCOLO PERCORSO
+// ==========================================
+async function aggiornaEvidenziazione() {
+  rimuoviSelezioniPrecedenti();
+
+  const idPartenza = document.getElementById("select-da").value;
+  const idDestinazione = document.getElementById("select-a").value;
+
+  if (idPartenza) document.getElementById(idPartenza)?.classList.add("attivo-partenza");
+  if (idDestinazione) document.getElementById(idDestinazione)?.classList.add("attivo-destinazione");
+
+  if (idPartenza && idDestinazione && idPartenza !== idDestinazione) {
+    try {
+      const risposta = await fetch("grafo.json");
+      const grafo = await risposta.json();
+
+      const percorsoNodi = calcolaDijkstra(grafo, idPartenza, idDestinazione);
+
+      if (percorsoNodi.length > 0) {
+        disegnaPercorsoAnimato(percorsoNodi);
+      }
+    } catch (errore) {
+      console.error("Errore nel calcolo del percorso:", errore);
+    }
+  }
+}
+
+function calcolaDijkstra(grafo, partenza, destinazione) {
+  const distanze = {};
+  const precedenti = {};
+  const nonVisitati = new Set(Object.keys(grafo));
+
+  for (const nodo of nonVisitati) {
+    distanze[nodo] = Infinity;
+    precedenti[nodo] = null;
+  }
+  distanze[partenza] = 0;
+
+  while (nonVisitati.size > 0) {
+    let nodoCorrente = null;
+    for (const nodo of nonVisitati) {
+      if (nodoCorrente === null || distanze[nodo] < distanze[nodoCorrente]) {
+        nodoCorrente = nodo;
+      }
+    }
+
+    if (nodoCorrente === null || distanze[nodoCorrente] === Infinity) break;
+    if (nodoCorrente === destinazione) break;
+
+    nonVisitati.delete(nodoCorrente);
+
+    const vicini = grafo[nodoCorrente] || {};
+    for (const [vicino, peso] of Object.entries(vicini)) {
+      if (!nonVisitati.has(vicino)) continue;
+      const nuovaDistanza = distanze[nodoCorrente] + peso;
+      if (nuovaDistanza < distanze[vicino]) {
+        distanze[vicino] = nuovaDistanza;
+        precedenti[vicino] = nodoCorrente;
+      }
+    }
+  }
+
+  const percorso = [];
+  let attuale = destinazione;
+  while (attuale !== null) {
+    percorso.unshift(attuale);
+    attuale = precedenti[attuale];
+  }
+
+  return percorso[0] === partenza ? percorso : [];
+}
+
+// ==========================================
+// 4. MANIPOLAZIONE SVG E PULIZIA
+// ==========================================
+function disegnaPercorsoAnimato(nodi) {
+  const svgRoot = document.querySelector("#mappa-container svg");
+  if (!svgRoot) return;
+
+  const puntiStringa = nodi
+    .map(id => ottieniCoordinateNodo(id))
+    .filter(Boolean)
+    .join(" ");
+
+  if (puntiStringa) {
+    const gDinamico = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    gDinamico.id = "layer-percorso-dinamico";
+
+    const polyline = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    polyline.setAttribute("points", puntiStringa);
+    polyline.setAttribute("class", "percorso-animato");
+
+    gDinamico.appendChild(polyline);
+
+    const layerEdifici = svgRoot.querySelector("#layer-edifici");
+    if (layerEdifici) {
+      svgRoot.insertBefore(gDinamico, layerEdifici);
+    } else {
+      svgRoot.appendChild(gDinamico);
+    }
+  }
+}
+
+function ottieniCoordinateNodo(idNodo) {
+  const elemento = document.getElementById(idNodo);
+  if (!elemento) return null;
+
+  if (elemento.tagName.toLowerCase() === "circle") {
+    return `${elemento.getAttribute("cx")},${elemento.getAttribute("cy")}`;
+  }
+
+  const rect = elemento.querySelector("rect") || elemento;
+  const x = parseFloat(rect.getAttribute("x")) + parseFloat(rect.getAttribute("width")) / 2;
+  const y = parseFloat(rect.getAttribute("y")) + parseFloat(rect.getAttribute("height")) / 2;
+
+  return `${x},${y}`;
+}
+
+function rimuoviSelezioniPrecedenti() {
+  document.querySelectorAll(".attivo-destinazione, .attivo-partenza").forEach(el => {
+    el.classList.remove("attivo-destinazione", "attivo-partenza");
+  });
+  document.querySelector("#layer-percorso-dinamico")?.remove();
 }
